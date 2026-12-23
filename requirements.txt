@@ -6,3 +6,4 @@ matplotlib>=3.7
 streamlit>=1.50
 torch>=2.1
 transformers>=4.40
+streamlit-image-coordinates>=0.4.1

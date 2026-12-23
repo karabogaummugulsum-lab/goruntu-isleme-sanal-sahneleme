@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 
 from pipeline.perspective import footprint_polygon
+from pipeline.room_geometry import wall_span
 
 SURFACE_COLORS = {
     "floor": (46, 204, 113),
@@ -142,3 +143,79 @@ def checkerboard_preview(rgba: np.ndarray, square: int = 12) -> np.ndarray:
     background = np.dstack([board] * 3)
     alpha = rgba[:, :, 3:4].astype(np.float32) / 255.0
     return (rgba[:, :, :3].astype(np.float32) * alpha + background * (1.0 - alpha)).astype(np.uint8)
+
+
+SCALE_LINE_COLOR = (220, 38, 38)
+HORIZON_COLOR = (234, 179, 8)
+MEASURE_COLOR = (37, 99, 235)
+CLEARANCE_COLOR = (239, 68, 68)
+ITEM_COLORS = [(46, 125, 91), (37, 99, 235), (217, 119, 6), (147, 51, 234), (219, 39, 119)]
+
+
+def _label(canvas: np.ndarray, text: str, origin: tuple[int, int], color: tuple[int, int, int], scale: float = 0.55) -> None:
+    x, y = origin
+    (text_width, text_height), baseline = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+    cv2.rectangle(canvas, (x - 3, y - text_height - 4), (x + text_width + 3, y + baseline), (255, 255, 255), -1)
+    cv2.putText(canvas, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
+
+
+def draw_scale_overlay(image: np.ndarray, masks: dict[str, np.ndarray], scale, clearance_mask: np.ndarray | None, width_rows: list[float], widths_cm: list[float], ceiling_height_cm: float) -> np.ndarray:
+    canvas = image.copy()
+    height, width = canvas.shape[:2]
+    if clearance_mask is not None and cv2.countNonZero(clearance_mask):
+        layer = canvas.copy()
+        layer[clearance_mask > 0] = CLEARANCE_COLOR
+        canvas = cv2.addWeighted(layer, 0.4, canvas, 0.6, 0)
+    horizon = int(round(scale.horizon_y))
+    if 0 <= horizon < height:
+        cv2.line(canvas, (0, horizon), (width - 1, horizon), HORIZON_COLOR, 2, cv2.LINE_AA)
+        _label(canvas, "ufuk cizgisi", (10, max(horizon - 8, 16)), (120, 90, 0))
+    for line in (scale.left_line, scale.right_line):
+        if line is not None:
+            top_y = max(scale.horizon_y, 0.0)
+            cv2.line(canvas, (int(line.x_at(top_y)), int(top_y)), (int(line.x_at(height - 1)), height - 1), SCALE_LINE_COLOR, 2, cv2.LINE_AA)
+    if scale.vanishing_point is not None:
+        point = (int(scale.vanishing_point[0]), int(scale.vanishing_point[1]))
+        if 0 <= point[1] < height:
+            cv2.circle(canvas, point, 7, SCALE_LINE_COLOR, -1, cv2.LINE_AA)
+            _label(canvas, "kacis noktasi", (point[0] + 10, point[1] - 10), SCALE_LINE_COLOR)
+    if scale.back_wall_px is not None and scale.reference == "tavan":
+        x = width // 2
+        bottom = int(scale.reference_row)
+        top = int(scale.reference_row - scale.back_wall_px)
+        cv2.line(canvas, (x, top), (x, bottom), MEASURE_COLOR, 3, cv2.LINE_AA)
+        for y in (top, bottom):
+            cv2.line(canvas, (x - 10, y), (x + 10, y), MEASURE_COLOR, 3, cv2.LINE_AA)
+        _label(canvas, f"{ceiling_height_cm:.0f} cm = {scale.back_wall_px:.0f} px", (x + 14, (top + bottom) // 2), MEASURE_COLOR)
+    for row, width_cm in zip(width_rows, widths_cm):
+        y = int(row)
+        left, right = wall_span(masks["floor"], row, scale.left_line, scale.right_line)
+        left_x, right_x = int(max(left, 0)), int(min(right, width - 1))
+        cv2.line(canvas, (left_x, y), (right_x, y), MEASURE_COLOR, 2, cv2.LINE_AA)
+        _label(canvas, f"~{width_cm:.0f} cm", ((left_x + right_x) // 2 - 30, y - 6), MEASURE_COLOR)
+    return canvas
+
+
+def draw_plan(image: np.ndarray, placements, clearance_mask: np.ndarray | None = None, divisions: int = 4) -> np.ndarray:
+    canvas = image.copy()
+    if clearance_mask is not None and cv2.countNonZero(clearance_mask):
+        layer = canvas.copy()
+        layer[clearance_mask > 0] = CLEARANCE_COLOR
+        canvas = cv2.addWeighted(layer, 0.35, canvas, 0.65, 0)
+    for index, placement in enumerate(placements):
+        if placement.quad is None:
+            continue
+        color = ITEM_COLORS[index % len(ITEM_COLORS)]
+        points = placement.quad
+        top_left, top_right, bottom_right, bottom_left = np.asarray(points, dtype=np.float32)
+        footprint = footprint_polygon(points)
+        layer = canvas.copy()
+        cv2.fillPoly(layer, [np.round(footprint).astype(np.int32)], color)
+        canvas = cv2.addWeighted(layer, 0.35, canvas, 0.65, 0)
+        for step in range(1, divisions):
+            ratio = step / float(divisions)
+            cv2.line(canvas, _interpolate(top_left, top_right, ratio), _interpolate(bottom_left, bottom_right, ratio), color, 1, cv2.LINE_AA)
+            cv2.line(canvas, _interpolate(top_left, bottom_left, ratio), _interpolate(top_right, bottom_right, ratio), color, 1, cv2.LINE_AA)
+        cv2.polylines(canvas, [np.round(points).astype(np.int32)], True, color, 2, cv2.LINE_AA)
+        _label(canvas, f"{index + 1}", (int(top_left[0]) + 4, int(top_left[1]) + 18), color, 0.6)
+    return canvas

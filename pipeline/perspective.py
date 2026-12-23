@@ -65,7 +65,7 @@ def _keep_major_components(mask: np.ndarray, relative_area: float = 0.15) -> np.
     return np.where(keep[labels], 255, 0).astype(np.uint8)
 
 
-def remove_plain_background(furniture_rgba: np.ndarray, color_tolerance: float = 10.0, grabcut_iterations: int = 5, background_clusters: int = 5, residue_tolerance: float = 45.0, residue_band_ratio: float = 0.12, residue_max_chroma: float = 6.0) -> np.ndarray:
+def remove_plain_background(furniture_rgba: np.ndarray, color_tolerance: float = 10.0, grabcut_iterations: int = 5, background_clusters: int = 5, residue_tolerance: float = 45.0, residue_band_ratio: float = 0.15, residue_max_chroma: float = 6.0, residue_lightness_gap: float = 60.0, enclosed_background_tolerance: float = 8.0, floor_shadow_tolerance: float = 30.0, floor_shadow_lightness_gap: float = 80.0, floor_shadow_band_ratio: float = 0.3, dark_furniture_lightness: float = 70.0) -> np.ndarray:
     result = furniture_rgba.copy()
     rgb = np.ascontiguousarray(result[:, :, :3])
     height, width = rgb.shape[:2]
@@ -91,6 +91,9 @@ def remove_plain_background(furniture_rgba: np.ndarray, color_tolerance: float =
         cv2.grabCut(rgb, grabcut_mask, None, background_model, foreground_model, grabcut_iterations, cv2.GC_INIT_WITH_MASK)
     foreground = np.where((grabcut_mask == cv2.GC_FGD) | (grabcut_mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
     chroma = np.linalg.norm(lab[:, :, 1:] - 128.0, axis=2)
+    lightness = lab[:, :, 0]
+    furniture_lightness = float(np.median(lightness[foreground > 0])) if np.any(foreground) else 255.0
+    lighter_than_furniture = lightness > furniture_lightness + residue_lightness_gap
     residue_pixels = (distance < residue_tolerance) & (chroma < residue_max_chroma)
     residue = cv2.bitwise_and(np.where(residue_pixels, 255, 0).astype(np.uint8), foreground)
     bottom_band = np.zeros_like(foreground)
@@ -98,7 +101,19 @@ def remove_plain_background(furniture_rgba: np.ndarray, color_tolerance: float =
     if rows.size:
         band_start = int(rows[-1] - residue_band_ratio * (rows[-1] - rows[0]))
         bottom_band[band_start:] = 255
+    enclosed_background = (distance < enclosed_background_tolerance) & lighter_than_furniture
+    foreground[enclosed_background] = 0
+    foreground_rows = np.where(foreground.any(axis=1))[0]
+    if foreground_rows.size and furniture_lightness < dark_furniture_lightness:
+        shadow_start = int(foreground_rows[-1] - floor_shadow_band_ratio * (foreground_rows[-1] - foreground_rows[0]))
+        much_lighter = lightness > furniture_lightness + floor_shadow_lightness_gap
+        floor_shadow = (distance < floor_shadow_tolerance) & much_lighter
+        floor_shadow[:shadow_start] = False
+        foreground[floor_shadow] = 0
     foreground = cv2.bitwise_and(foreground, cv2.bitwise_not(cv2.bitwise_and(residue, bottom_band)))
+    band_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    cleaned_band = cv2.morphologyEx(cv2.bitwise_and(foreground, bottom_band), cv2.MORPH_OPEN, band_kernel)
+    foreground = cv2.bitwise_or(cv2.bitwise_and(foreground, cv2.bitwise_not(bottom_band)), cleaned_band)
     foreground = cv2.morphologyEx(foreground, cv2.MORPH_OPEN, kernel)
     foreground = cv2.morphologyEx(foreground, cv2.MORPH_CLOSE, kernel)
     foreground = _keep_major_components(foreground)
@@ -139,7 +154,7 @@ class FloorSpan:
         return not (self.left_extrapolated or self.right_extrapolated)
 
 
-def _fit_wall_line(rows: np.ndarray, columns: np.ndarray, minimum_points: int = 12) -> tuple[float, float] | None:
+def fit_wall_line(rows: np.ndarray, columns: np.ndarray, minimum_points: int = 12) -> tuple[float, float] | None:
     if rows.size < minimum_points:
         return None
     points = np.column_stack([rows, columns]).astype(np.float32)
@@ -175,12 +190,12 @@ def floor_span_at_depth(floor_mask: np.ndarray, depth_ratio: float, border_margi
         left_valid = first_columns[usable] > border_margin
         right_valid = last_columns[usable] < width - 1 - border_margin
         if left <= border_margin:
-            line = _fit_wall_line(rows_used[left_valid], first_columns[usable][left_valid])
+            line = fit_wall_line(rows_used[left_valid], first_columns[usable][left_valid])
             if line is not None:
                 wall_left = min(float(left), line[0] * base_y + line[1])
                 left_extrapolated = True
         if right >= width - 1 - border_margin:
-            line = _fit_wall_line(rows_used[right_valid], last_columns[usable][right_valid])
+            line = fit_wall_line(rows_used[right_valid], last_columns[usable][right_valid])
             if line is not None:
                 wall_right = max(float(right), line[0] * base_y + line[1])
                 right_extrapolated = True

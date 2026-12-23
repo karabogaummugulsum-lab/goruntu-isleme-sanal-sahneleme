@@ -1,6 +1,16 @@
-# Eşyasız Odalar İçin Yüzey Bölütlendirme ve Perspektifli Sanal Eşya Yerleştirme
+# Mobilyam Bu Odaya Sığar mı?
 
-Görüntü İşleme dersi final projesi. Emlak ilanlarındaki boş oda fotoğraflarında zemin, duvar, tavan, pencere ve kapı bölgelerini bulur; seçilen mobilya görselini zemine perspektife uygun şekilde, gölge ve ışık uyumuyla yerleştirir.
+Görüntü İşleme dersi final projesi: eşyasız odalar için yüzey bölütlendirme, tek görüntüden ölçüm ve perspektifli sanal eşya yerleştirme.
+
+## Çözülen sorun
+
+Ev arayan biri, ilandaki boş odanın fotoğrafına bakarak kendi mobilyalarının sığıp sığmayacağını bilemez; fotoğrafta ölçü yoktur. Bu proje, tek bir oda fotoğrafından:
+
+1. zemin, duvar, tavan, pencere ve kapı bölgelerini bulur,
+2. tavan yüksekliği ve kaçış noktası yardımıyla oda ölçeğini (piksel/cm) ve oda genişliğini tahmin eder,
+3. kullanıcının gerçek ölçüleriyle girdiği mobilyalar için kapı önünü ve diğer eşyaları boş bırakarak en uygun yeri bulur,
+4. her eşya için "sığar / sığmaz, şu kadar boşluk kalır" raporu verir,
+5. mobilyaları perspektife uygun, gölge ve ışık uyumuyla fotoğrafa yerleştirir.
 
 ## Kurulum
 
@@ -20,7 +30,7 @@ Web arayüzü:
 python -m streamlit run app.py
 ```
 
-Tarayıcıda `http://localhost:8501` açılır. Oda ve mobilya seçildikten sonra sonuç görüntülenir. Oda ve mobilya genişliği santimetre olarak girilerek gerçek ölçüyle yerleştirme yapılabilir; yatay konum ve derinlik kaydırıcılarla, köşe noktaları ise elle ayarlanabilir. Sayfanın altındaki sekmeler ara adımları gösterir.
+Tarayıcıda `http://localhost:8501` açılır. Oda fotoğrafı seçilir, mobilyalar gerçek genişlikleriyle eklenir; sistem oda ölçeğini, yerleşimi ve sığar mı raporunu üretir. Sonuç görselinde bir eşyanın üstüne basılı tutup sürükleyerek yerini değiştirmek mümkündür; eşya, bırakıldığı derinlikteki ölçeğe göre otomatik olarak büyür ya da küçülür ve rapor yeni konuma göre güncellenir. Sayfanın altındaki sekmeler tüm ara adımları gösterir.
 
 Adım adım inceleme için `goruntu_isleme.ipynb` notebook'u Jupyter ile açılıp hücreler sırayla çalıştırılabilir.
 
@@ -31,9 +41,10 @@ Adım adım inceleme için `goruntu_isleme.ipynb` notebook'u Jupyter ile açıl�
 | 1. Ön işleme | En-boy oranı korunarak ölçekleme, LAB uzayının L kanalında CLAHE, bilateral veya Gaussian filtre | `pipeline/preprocessing.py` |
 | 2. Yüzey bölütlendirme | SegFormer-B0 (ADE20K) veya klasik yöntem (mean-shift, flood fill, renk kuralları); morfolojik açma/kapama, en büyük bağlı bileşen, renk tabanlı sınır iyileştirme | `pipeline/segmentation.py` |
 | 3. Metrikler | Yüzey alan yüzdeleri, pencere açıklık oranı | `pipeline/metrics.py` |
-| 4. Mobilya hazırlığı | Kenar renklerinin k-means ile kümelenmesi, GrabCut ile arka plan kaldırma | `pipeline/perspective.py` |
-| 5. Gerçek ölçü ve yerleşim | Oda ve mobilya genişliğinden (cm) ölçek oranı; kadraja girmeyen yan duvarlar için zemin-duvar çizgisinin `cv2.fitLine` ile uzatılması; hedef dörtgen önerisi, kapı/pencere kesişimi ve taban izinin zeminde kalma oranı | `pipeline/perspective.py` |
-| 6. Yerleştirme | `getPerspectiveTransform` ile 3×3 homografi, `warpPerspective`, LAB tabanlı ışık uyumu, temas gölgesi, alfa birleştirme | `pipeline/perspective.py` |
+| 4. Tek görüntüden ölçüm | Zemin-duvar çizgilerine `cv2.fitLine`, kaçış noktası ve ufuk çizgisi, tavan yüksekliğinden piksel/cm, `px/cm(y) = (y − ufuk) / kamera yüksekliği`, kapı yüksekliğiyle çapraz kontrol, üç derinlikte tutarlılık testi, kapı önü geçiş alanı | `pipeline/room_geometry.py` |
+| 5. Akıllı yerleşim | Aday konum taraması (25 derinlik × 15 yatay), zemin, kapı geçişi, diğer eşyalar ve görünürlük kısıtları, duvara yakınlık skoru, sığar mı raporu; sürükle-bırak ile elle konumlandırma (bırakılan piksel → derinlik ve yatay oran, duvara bırakılırsa en yakın zemin noktasına yapışma) | `pipeline/planner.py` |
+| 6. Mobilya hazırlığı | Kenar renklerinin k-means ile kümelenmesi, GrabCut ile arka plan kaldırma | `pipeline/perspective.py` |
+| 7. Yerleştirme | `getPerspectiveTransform` ile 3×3 homografi, `warpPerspective`, LAB tabanlı ışık uyumu, temas gölgesi, alfa birleştirme, uzaktan yakına çizim sırası | `pipeline/perspective.py`, `pipeline/planner.py` |
 
 ## Klasör yapısı
 
@@ -44,10 +55,12 @@ virtual_staging_project/
 ├── pipeline/
 │   ├── preprocessing.py
 │   ├── segmentation.py
-│   ├── perspective.py
-│   └── metrics.py
+│   ├── metrics.py
+│   ├── perspective.py      Mobilya hazırlığı, homografi, gölge, birleştirme
+│   ├── room_geometry.py    Tek görüntüden ölçüm
+│   └── planner.py          Akıllı yerleşim ve sığar mı raporu
 ├── utils/
-│   └── visualization.py    Maske bindirmesi, perspektif ızgarası, histogram
+│   └── visualization.py    Maske bindirmesi, ölçüm ve plan çizimleri, histogram
 ├── assets/
 │   ├── rooms/              Boş oda fotoğrafları
 │   └── furniture/          Mobilya görselleri
@@ -56,9 +69,10 @@ virtual_staging_project/
 
 ## Sınırlamalar
 
-- Mobilya 2B bir görsel olduğu için homografi onu tek bir düzlem olarak dönüştürür; önden çekilmiş mobilya ve odaya önden bakan fotoğraflarda en iyi sonucu verir.
-- Tek bir fotoğrafta gerçek ölçek bilgisi bulunmadığından oda genişliği kullanıcıdan alınır. Yan duvarların hiç görünmediği fotoğraflarda duvar çizgisi uzatılamaz ve ölçek yaklaşık kalır.
-- Yansımalı zeminler ve güçlü güneş lekeleri bölütlendirmeyi zorlaştırır.
+- Ölçek, tavan yüksekliğinin bilindiği varsayımına dayanır (varsayılan 260 cm, arayüzden değiştirilebilir). Tavan görünmüyorsa kapı yüksekliği, o da yoksa kullanıcının girdiği oda genişliği kullanılır.
+- Yöntem, odaya karşıdan bakan (tek kaçış noktalı) fotoğraflar için tasarlanmıştır. Köşeden çekilmiş fotoğraflarda tutarlılık testi ölçeği güvenilmez olarak işaretler ve elle oda genişliği girilmesi önerilir.
+- Mobilya 2B bir görsel olduğu için homografi onu tek bir düzlem olarak dönüştürür; önden çekilmiş mobilya görsellerinde en iyi sonucu verir.
+- Yansımalı zeminler ve güçlü güneş lekeleri bölütlendirmeyi ve dolayısıyla ölçümü zorlaştırır.
 
 ## Görsel kaynakları
 
@@ -66,5 +80,9 @@ virtual_staging_project/
 - `oda_kose_pencere.jpg`: Christian Lue, Unsplash
 - `oda_jaluzili.jpg`: Monica, Pexels
 - `oda_parke_pencereler.jpg`: Curtis Adams, Pexels
+- `oda_beyaz_parke.jpg`: Lisa Anna, Unsplash
+- `oda_gri_kapili.jpg`: Josh Lemmon, Unsplash
+- `koltuk_yesil.jpg`: Engin Akyurt, Pexels
+- `koltuk_ahsap_gri.jpg`: José Miguel Nivar, Pexels
 - `bos_oda_ornek.jpg`, `kanepe.png`, `sifonyer.png`: proje kapsamında programla üretilmiş sentetik görseller
 - `kanepe_bej.jpg`, `kanepe_kahve.jpg`, `koltuk.jpg`: ürün görselleri, yalnızca eğitim amaçlı kullanılmıştır
